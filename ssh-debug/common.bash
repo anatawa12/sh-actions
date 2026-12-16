@@ -18,14 +18,17 @@ is_alive() {
 }
 
 stop_daemons() {
-    local sshd_pid
+    local sshd_pid connections
     if is_alive "$STATE_DIR/cloudflared.pid"; then
         kill "$(cat "$STATE_DIR/cloudflared.pid")" 2>/dev/null || true
     fi
     if is_alive "$STATE_DIR/sshd.pid"; then
         # sshd removes the pid file on exit
         sshd_pid="$(cat "$STATE_DIR/sshd.pid")"
-        sudo -n kill "$sshd_pid" || true
+        # stopping the listener does not close established connections, which are handled by its children
+        connections="$(pgrep -P "$sshd_pid" || true)"
+        # shellcheck disable=SC2086
+        sudo -n kill "$sshd_pid" $connections || true
         for _ in $(seq 1 50); do
             is_pid_alive "$sshd_pid" || return 0
             sleep 0.1
