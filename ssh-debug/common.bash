@@ -25,10 +25,11 @@ stop_daemons() {
     if is_alive "$STATE_DIR/sshd.pid"; then
         # sshd removes the pid file on exit
         sshd_pid="$(cat "$STATE_DIR/sshd.pid")"
-        sudo kill "$sshd_pid" 2>/dev/null || true
+        sudo -n kill "$sshd_pid" || true
         for _ in $(seq 1 50); do
-            is_pid_alive "$sshd_pid" || break
+            is_pid_alive "$sshd_pid" || return 0
             sleep 0.1
         done
+        die "failed to stop sshd (pid $sshd_pid)"
     fi
 }

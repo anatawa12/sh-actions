@@ -22,16 +22,20 @@ cloudflared_url() {
 }
 
 setup_authorized_keys() {
+    # sshd may be already running with the current file, so replace it only after the new keys are validated
+    local new_keys="$STATE_DIR/authorized_keys.new"
     if [ -n "$AUTHORIZED_KEYS" ]; then
-        printf '%s\n' "$AUTHORIZED_KEYS" > "$STATE_DIR/authorized_keys"
+        printf '%s\n' "$AUTHORIZED_KEYS" > "$new_keys"
     else
         [ -n "$ACTOR" ] || die "both authorized-keys and actor are empty"
         echo "fetching public keys of $ACTOR from GitHub" >&2
-        curl -fsS "${GITHUB_SERVER_URL:-https://github.com}/$ACTOR.keys" > "$STATE_DIR/authorized_keys" \
+        curl -fsS "${GITHUB_SERVER_URL:-https://github.com}/$ACTOR.keys" > "$new_keys" \
             || die "failed to fetch public keys of $ACTOR. specify authorized-keys instead"
     fi
-    chmod 600 "$STATE_DIR/authorized_keys"
-    grep -q . "$STATE_DIR/authorized_keys" || die "no public keys to authorize. register your ssh key on GitHub or specify authorized-keys"
+    ssh-keygen -l -f "$new_keys" > /dev/null 2>&1 \
+        || die "no valid public keys to authorize. register your ssh key on GitHub or specify authorized-keys"
+    chmod 600 "$new_keys"
+    mv "$new_keys" "$STATE_DIR/authorized_keys"
 }
 
 start_sshd() {
@@ -149,10 +153,11 @@ wait_for_continue() {
     echo ""
     echo "Waiting. Run the following command in the ssh session to continue:"
     echo ""
-    echo "    touch $continue_file"
+    echo "    touch '$continue_file'"
     echo ""
 
     while ! [ -e "$continue_file" ]; do
+        is_running || die "sshd or cloudflared exited while waiting"
         sleep 5
     done
     rm -f "$continue_file"
