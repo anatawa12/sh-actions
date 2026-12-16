@@ -1,0 +1,41 @@
+name: 'SSH Debug'
+description: 'Start sshd on the runner and expose it with Cloudflare quick tunnel for debugging'
+inputs:
+  authorized-keys:
+    description: |
+      Public keys allowed to log in, one per line.
+      By default, keys registered on GitHub for the user specified by `actor` will be used.
+    default: ''
+    required: false
+  actor:
+    description: |
+      GitHub user allowed to log in, with the keys registered on GitHub. Ignored if authorized-keys is specified.
+      By default, the user who triggered or re-ran the workflow.
+      Specify this to allow only the specific user regardless of who runs the workflow.
+    default: ${{ github.triggering_actor }}
+    required: false
+  wait:
+    description: |
+      Wait in this step until `touch <state-dir>/continue` is executed in the ssh session.
+      The ssh session is kept after continuing, so you can stay logged in while the following steps run.
+      If false, this step finishes immediately.
+    default: 'true'
+    required: false
+  wait-for-sessions:
+    description: |
+      At the end of the job, wait until all ssh sessions are closed.
+      The job timeout will be applied.
+    default: 'true'
+    required: false
+outputs:
+  hostname:
+    description: 'hostname of the quick tunnel, like xxxx.trycloudflare.com'
+runs:
+  # we use node action instead of composite action to have post step
+  using: 'node24'
+  main: 'main.js'
+  post: 'post.js'
+  post-if: 'always()'
+branding:
+  icon: 'terminal'
+  color: 'gray-dark'
