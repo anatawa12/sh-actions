@@ -1,0 +1,130 @@
+name: Test ssh-debug
+
+on:
+  push:
+    branches: [master]
+    paths: ['common/**', 'ssh-debug/**', '.github/workflows/test-ssh-debug.yml']
+  pull_request:
+    paths: ['common/**', 'ssh-debug/**', '.github/workflows/test-ssh-debug.yml']
+  workflow_dispatch:
+    inputs:
+      trial:
+        description: 'Start ssh-debug with default settings to try logging in manually'
+        type: boolean
+        default: false
+
+jobs:
+  # connects to itself through the quick tunnel, using cloudflared as a client
+  test:
+    if: ${{ !inputs.trial }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, ubuntu-24.04-arm ]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare client
+        id: client
+        run: |
+          CLIENT_DIR="$RUNNER_TEMP/client"
+          mkdir -p "$CLIENT_DIR"
+          ssh-keygen -q -t ed25519 -N '' -f "$CLIENT_DIR/key"
+          ssh-keygen -q -t ed25519 -N '' -f "$CLIENT_DIR/bad_key"
+          echo "public-key=$(cat "$CLIENT_DIR/key.pub")" >> "$GITHUB_OUTPUT"
+
+          case "$(uname -m)" in
+            x86_64 ) arch=amd64 ;;
+            aarch64 ) arch=arm64 ;;
+          esac
+          curl -fsSL -o "$CLIENT_DIR/cloudflared" "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
+          chmod +x "$CLIENT_DIR/cloudflared"
+
+      - id: action
+        uses: ./ssh-debug
+        with:
+          authorized-keys: ${{ steps.client.outputs.public-key }}
+          wait: false
+
+      - name: Call twice (reuses running sshd and tunnel)
+        uses: ./ssh-debug
+        with:
+          authorized-keys: ${{ steps.client.outputs.public-key }}
+          wait: false
+
+      - name: Connect through the tunnel
+        env:
+          HOSTNAME: ${{ steps.action.outputs.hostname }}
+        run: |
+          set -u
+          CLIENT_DIR="$RUNNER_TEMP/client"
+          # known_hosts line, as shown in the log of the action
+          echo "$HOSTNAME $(cut -d' ' -f1,2 "$RUNNER_TEMP/ssh-debug/host_ed25519_key.pub")" > "$CLIENT_DIR/known_hosts"
+
+          ssh_options=(
+            -o "ProxyCommand=$CLIENT_DIR/cloudflared access ssh --hostname %h"
+            -o "UserKnownHostsFile=$CLIENT_DIR/known_hosts"
+            -o StrictHostKeyChecking=yes
+            -o BatchMode=yes
+            -o ConnectTimeout=30
+          )
+          echo "ssh_options: ${ssh_options[*]}"
+
+          # the hostname of the quick tunnel may take a while to be available
+          for i in $(seq 1 12); do
+            if ssh "${ssh_options[@]}" -i "$CLIENT_DIR/key" "$(id -un)@$HOSTNAME" true; then
+              break
+            fi
+            [ "$i" -eq 12 ] && { echo "failed to connect"; exit 1; }
+            sleep 5
+          done
+
+          echo "::group::login and sudo"
+          out="$(ssh "${ssh_options[@]}" -i "$CLIENT_DIR/key" "$(id -un)@$HOSTNAME" 'id -un; sudo -n true && echo sudo-ok')"
+          echo "$out"
+          [ "$out" = "$(printf '%s\nsudo-ok' "$(id -un)")" ]
+          echo "::endgroup::"
+
+          echo "::group::pty"
+          ssh "${ssh_options[@]}" -tt -i "$CLIENT_DIR/key" "$(id -un)@$HOSTNAME" 'tty; exit' < /dev/null | tee "$CLIENT_DIR/tty.txt"
+          grep -q '^/dev/pts/' "$CLIENT_DIR/tty.txt"
+          echo "::endgroup::"
+
+          echo "::group::wrong key is rejected"
+          if ssh "${ssh_options[@]}" -i "$CLIENT_DIR/bad_key" "$(id -un)@$HOSTNAME" true; then
+            echo "logged in with wrong key"; exit 1
+          fi
+          echo "::endgroup::"
+
+          echo "::group::root is rejected"
+          if ssh "${ssh_options[@]}" -i "$CLIENT_DIR/key" "root@$HOSTNAME" true; then
+            echo "logged in as root"; exit 1
+          fi
+          echo "::endgroup::"
+
+          # keep a session for 20 seconds. the post step of the action should wait for this
+          nohup ssh "${ssh_options[@]}" -i "$CLIENT_DIR/key" "$(id -un)@$HOSTNAME" 'sleep 20' > /dev/null 2>&1 &
+          sleep 3
+
+          # always keep an unauthenticated connection open. the post step should not wait for this, or the job times out
+          nohup bash -c 'while true; do exec 3<>/dev/tcp/127.0.0.1/2222; sleep 30; done' > /dev/null 2>&1 &
+
+  # start ssh-debug with default settings, to try logging in manually
+  trial:
+    if: ${{ inputs.trial }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./ssh-debug
+
+  # Make up matrix statuses into a status for status checks in branch protection rules
+  test-passing:
+    needs: [ test ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "All tests have passed."
