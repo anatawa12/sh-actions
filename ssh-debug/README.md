@@ -66,6 +66,7 @@ Anyone who can log in can do anything on the runner, including reading secrets u
     with:
       actor: anatawa12
   ```
+  If you use this action multiple times in a job, specify it every time. The last one is applied to new connections.
 - Password authentication is disabled.
 - Do not enable this action for workflows that can be triggered by others, like `pull_request_target`.
 

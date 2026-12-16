@@ -27,7 +27,8 @@ setup_authorized_keys() {
     else
         [ -n "$ACTOR" ] || die "both authorized-keys and actor are empty"
         echo "fetching public keys of $ACTOR from GitHub" >&2
-        curl -fsSL "https://github.com/$ACTOR.keys" > "$STATE_DIR/authorized_keys"
+        curl -fsS "${GITHUB_SERVER_URL:-https://github.com}/$ACTOR.keys" > "$STATE_DIR/authorized_keys" \
+            || die "failed to fetch public keys of $ACTOR. specify authorized-keys instead"
     fi
     chmod 600 "$STATE_DIR/authorized_keys"
     grep -q . "$STATE_DIR/authorized_keys" || die "no public keys to authorize. register your ssh key on GitHub or specify authorized-keys"
@@ -45,9 +46,9 @@ start_sshd() {
     cat > "$STATE_DIR/sshd_config" <<EOC
 Port $SSH_PORT
 ListenAddress 127.0.0.1
-HostKey $STATE_DIR/host_ed25519_key
-PidFile $STATE_DIR/sshd.pid
-AuthorizedKeysFile $STATE_DIR/authorized_keys
+HostKey "$STATE_DIR/host_ed25519_key"
+PidFile "$STATE_DIR/sshd.pid"
+AuthorizedKeysFile "$STATE_DIR/authorized_keys"
 AllowUsers $(id -un)
 PubkeyAuthentication yes
 PasswordAuthentication no
@@ -63,13 +64,13 @@ EOC
     # privilege separation directory may not exist if ssh service has never been started
     sudo mkdir -p /run/sshd
     # sshd requires to be executed with absolute path
-    sudo "$sshd" -f "$STATE_DIR/sshd_config" -E "$STATE_DIR/sshd.log"
-
-    for _ in $(seq 1 50); do
-        [ -s "$STATE_DIR/sshd.pid" ] && return 0
-        sleep 0.1
-    done
-    cat "$STATE_DIR/sshd.log" >&2 || true
+    if sudo "$sshd" -f "$STATE_DIR/sshd_config" -E "$STATE_DIR/sshd.log"; then
+        for _ in $(seq 1 50); do
+            [ -s "$STATE_DIR/sshd.pid" ] && return 0
+            sleep 0.1
+        done
+    fi
+    sudo cat "$STATE_DIR/sshd.log" >&2 || true
     die "sshd did not start"
 }
 
@@ -94,8 +95,7 @@ start_cloudflared() {
         sleep 0.5
     done
     cat "$STATE_DIR/cloudflared.log" >&2 || true
-    kill "$(cat "$STATE_DIR/cloudflared.pid")" 2>/dev/null || true
-    sudo kill "$(cat "$STATE_DIR/sshd.pid")" 2>/dev/null || true
+    stop_daemons
     die "failed to start cloudflared quick tunnel"
 }
 
@@ -170,7 +170,9 @@ main() {
 
     if is_running; then
         echo "ssh-debug is already running" >&2
+        setup_authorized_keys
     else
+        stop_daemons
         rm -rf "$STATE_DIR"
         mkdir -p "$STATE_DIR"
         chmod 700 "$STATE_DIR"

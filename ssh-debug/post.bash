@@ -23,22 +23,26 @@ main() {
     STATE_DIR="$(state_dir)"
 
     # not started or already stopped by another post step
-    is_alive "$STATE_DIR/sshd.pid" || exit 0
+    is_alive "$STATE_DIR/sshd.pid" || is_alive "$STATE_DIR/cloudflared.pid" || exit 0
+
+    # sshd runs as root so the runner cannot clean it up when this step is cancelled while waiting
+    trap stop_daemons EXIT
+    trap 'exit 1' INT TERM
 
     if [ "$WAIT_FOR_SESSIONS" = true ]; then
         local sessions last_print=0
-        while sessions="$(count_sessions)" && [ "$sessions" -gt 0 ]; do
+        while is_alive "$STATE_DIR/sshd.pid" && sessions="$(count_sessions)" && [ "$sessions" -gt 0 ]; do
             if [ "$(( $(date +%s) - last_print ))" -ge 60 ]; then
                 echo "waiting for $sessions ssh session(s) to be closed. exit the ssh session(s) to finish the job."
                 last_print="$(date +%s)"
             fi
-            sleep 5
+            # bash runs traps only after the foreground command, so wait in background to stop soon on cancellation
+            sleep 5 &
+            wait "$!"
         done
     fi
 
     echo "stopping sshd and cloudflared"
-    kill "$(cat "$STATE_DIR/cloudflared.pid")" 2>/dev/null || true
-    sudo kill "$(cat "$STATE_DIR/sshd.pid")" 2>/dev/null || true
 }
 
 main "$@"
